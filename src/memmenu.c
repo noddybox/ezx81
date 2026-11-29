@@ -423,14 +423,19 @@ static int EnterAddress(const char *prompt, Z80 *z80, Z80Word *w, int seed)
 }
 
 
-static void EnterLong(const char *prompt, long *l)
+static int EnterLong(const char *prompt, long *l)
 {
     const char *p;
 
     p=GUIInputString(prompt ? prompt : "Value?","");
 
-    if (*p)
+    if (p && *p)
+    {
     	*l=strtol(p,NULL,0);
+	return TRUE;
+    }
+
+    return FALSE;
 }
 
 
@@ -991,8 +996,10 @@ static void PlaybackTrace(Z80 *z80)
 
 		case SDLK_RETURN:
 		case SDLK_KP_ENTER:
-		    EnterLong("Step number?",&pos);
-		    pos--;
+		    if (EnterLong("Step number?",&pos))
+		    {
+			pos--;
+		    }
 		    break;
 
 		case SDLK_UP:
