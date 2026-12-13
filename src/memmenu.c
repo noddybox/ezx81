@@ -205,6 +205,10 @@ static int Expand(void *client, const char *p, long *res)
 	*res=state.IFF1;
     else if (StrEq(p,"IFF2"))
 	*res=state.IFF2;
+    else if (StrEq(p,"IRQ"))
+	*res=state.irq;
+    else if (StrEq(p,"NMI"))
+	*res=state.nmi;
     else if (*p == '#')
     {
 	long n;
