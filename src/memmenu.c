@@ -1552,7 +1552,7 @@ int MemoryMenu(Z80 *z80)
 	}
 	else
 	{
-	    switch(toupper((unsigned char)GFX_TEXT_ASCII(e)))
+	    switch(toupper(GFX_TEXT_ASCII(e)))
 	    {
 		case '1':
 		    DoDisassem(z80);

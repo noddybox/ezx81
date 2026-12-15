@@ -257,6 +257,13 @@ void    Z80SetTimer(Z80 *cpu, Z80Timer timer, Z80Val cycles);
 void	Z80SetLabels(Z80 *cpu, const Z80Label labels[]);
 
 
+/* Read the memory using a safe no side-effects interface.  It does this using
+   the read_for_disassem interface passed on initialisation.
+*/
+Z80Byte	Z80ReadMemoryByte(Z80 *cpu, Z80Word address);
+Z80Word	Z80ReadMemoryWord(Z80 *cpu, Z80Word address);
+
+
 /* Simple disassembly of memory accessed through read_for_disassem.
    addr is updated on exit.
 */

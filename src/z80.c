@@ -91,7 +91,6 @@ static int Z80_CheckInterrupt(Z80 *cpu)
 		    INC_R;
 		    TSTATE(2);
 		    Z80_Decode(cpu,cpu->devbyte);
-		    return TRUE;
 		    break;
 
 		case 1:
@@ -396,4 +395,17 @@ Z80Val Z80GetTimer(Z80 *cpu, Z80Timer timer)
 void Z80SetTimer(Z80 *cpu, Z80Timer timer, Z80Val value)
 {
     cpu->timer[timer] = value;
+}
+
+
+Z80Byte	Z80ReadMemoryByte(Z80 *cpu, Z80Word address)
+{
+    return cpu->disread(cpu, address);
+}
+
+
+Z80Word	Z80ReadMemoryWord(Z80 *cpu, Z80Word address)
+{
+    return (Z80Word)cpu->disread(cpu, address) |
+	   (Z80Word)cpu->disread(cpu, address + 1) << 8;
 }
