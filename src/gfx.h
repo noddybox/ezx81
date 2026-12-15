@@ -182,7 +182,7 @@ void		GFXPrintCentre(int y, Uint32 col, Uint32 paper,
 
 
 /* Draws text using an internal ZX81 font.  All 256 characters are supported
-   but unedfined characters output an exclamation mark.
+   but unedfined characters output an special symbol.
 
    The co-ord given is the top left of the first character, and characters
    are drawn transparently.
