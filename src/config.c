@@ -35,6 +35,7 @@
 */
 static char	rompath[MAX_PATH_BUFF]="./zx81.rom";
 static char	tapedir[MAX_PATH_BUFF]=".";
+static char	tracefile[MAX_PATH_BUFF]="./trace";
 static int	fullscreen=FALSE;
 static int	memsize=16;
 static int	frames=50;
@@ -50,6 +51,7 @@ static const struct
 } config[]= {
 		{"rompath",	rompath,	FALSE},
 		{"tapedir",	tapedir,	FALSE},
+		{"trace_file",	tracefile,	FALSE},
 		{"fullscreen",	&fullscreen,	TRUE},
 		{"memsize",	&memsize,	TRUE},
 		{"frames",	&frames,	TRUE},
@@ -158,7 +160,8 @@ const char *SConfig(SConfigVar v)
     static const char *vars[]=
     		{
 		    rompath,
-		    tapedir
+		    tapedir,
+		    tracefile
 		};
 
     return vars[v];

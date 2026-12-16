@@ -24,3 +24,7 @@ trace           0
 
 # Enable joystick support?  Defaults to 1.
 joystick	1
+
+# Where to store the trace file if using the trace option in the memory menu.
+# Defaults to ./trace
+trace_file		./trace

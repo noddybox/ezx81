@@ -46,7 +46,8 @@ typedef enum
 typedef enum
 {
     CONF_ROMFILE,
-    CONF_TAPEDIR
+    CONF_TAPEDIR,
+    CONF_TRACEFILE
 } SConfigVar;
 
 
