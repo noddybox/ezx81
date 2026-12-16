@@ -58,11 +58,8 @@ int main(int argc, char *argv[])
     Z80 *z80;
     SDL_Event *e;
     int quit;
-    int trace;
 
     ConfigRead();
-
-    trace=IConfig(CONF_TRACE);
 
     z80=Z80Init(ZX81ReadMem,
     		ZX81WriteMem,
@@ -110,12 +107,6 @@ int main(int argc, char *argv[])
 
 	Z80SingleStep(z80);
 
-	if (trace)
-	{
-	    DisplayState(z80);
-	    GFXEndFrame(FALSE);
-	}
-
 	if ((brk=Break()))
 	{
 	    GUIMessage(eMessageBox,"BREAKPOINT","%s",brk);
@@ -140,8 +131,7 @@ int main(int argc, char *argv[])
 				   "F8  - Save Joytick Mapping        \n"
 				   "F9  - Load Joytick Mapping        \n"
 				   "F10 - Display Joystick Mappings   \n"
-				   "F11 - Memory Menu                 \n"
-				   "F12 - Toggle onscreen trace       ");
+				   "F11 - Memory Menu                 ");
 		break;
 
 		case SDLK_F2:
@@ -208,11 +198,6 @@ int main(int argc, char *argv[])
 		case SDLK_F11:
 		    if (e->key.state==SDL_PRESSED)
 		    	quit=MemoryMenu(z80);
-		    break;
-
-		case SDLK_F12:
-		    if (e->key.state==SDL_PRESSED)
-		    	trace=!trace;
 		    break;
 
 		default:

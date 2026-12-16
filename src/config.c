@@ -40,7 +40,6 @@ static int	fullscreen=FALSE;
 static int	memsize=16;
 static int	frames=50;
 static int	scale=1;
-static int	trace=0;
 static int	joystick=1;
 
 static const struct
@@ -56,7 +55,6 @@ static const struct
 		{"memsize",	&memsize,	TRUE},
 		{"frames",	&frames,	TRUE},
 		{"scale",	&scale,		TRUE},
-		{"trace",	&trace,		TRUE},
 		{"joystick",	&joystick,	FALSE},
 		{NULL,		NULL,		FALSE}
 	    };
@@ -147,7 +145,6 @@ int IConfig(IConfigVar v)
 		    &memsize,
 		    &frames,
 		    &scale,
-		    &trace,
 		    &joystick
 		};
 
