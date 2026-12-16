@@ -19,9 +19,6 @@ frames          50
 # An integer scale ratio.  Defaults to 1.
 scale           1
 
-# Trace the state of the Z80 to stdout if 1.  Defaults to 0.
-trace           0
-
 # Enable joystick support?  Defaults to 1.
 joystick	1
 
