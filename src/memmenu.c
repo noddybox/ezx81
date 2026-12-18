@@ -238,7 +238,7 @@ static int Expand(void *client, const char *p, long *res)
 	*res=data->zx81.in_vsync;
     else if (StrEq(p,"BEAM_X"))
 	*res=data->zx81.beam_x;
-    else if (StrEq(p,"BEAM_X"))
+    else if (StrEq(p,"BEAM_Y"))
 	*res=data->zx81.beam_y;
     else if (*p == '#')
     {
@@ -1344,7 +1344,8 @@ static void PlaybackSearch(FILE *fp, long *pos, long max)
 
 static void PlaybackTrace(Z80 *z80)
 {
-    const int stack_display_size = 4;
+    const int stack_display_size = 2;
+    static int state_display = TRUE;
     FILE *fp;
     int quit;
     long prev_pos;
@@ -1389,8 +1390,6 @@ static void PlaybackTrace(Z80 *z80)
 
 	LoadStep(fp, pos, &t);
 
-	DisplayState(&t.s, &t.zx81, 136);
-
 	for(f=0;f<10;f++)
 	{
 	    char str[80];
@@ -1412,42 +1411,49 @@ static void PlaybackTrace(Z80 *z80)
 	    GFXPrintPaper(40,y,WHITE,paper,"%s",str);
 	}
 
-	DisplayMemStackBare(trace_mem, 0, 204, "MEM (SP)",
-			    t.s.SP - stack_display_size * 2,
-			    stack_display_size * 2 + 1,
-			    t.s.SP, FALSE);
-
-	DisplayMemStackBare(trace_mem, 100, 204, "MEM (HL)",
-			    t.s.HL - stack_display_size,
-			    stack_display_size * 2 + 1,
-			    t.s.HL, TRUE);
-
-	switch(regdisp)
+	if (state_display)
 	{
-	    case 0:
-		DisplayMemStackBare(trace_mem, 200, 204, "MEM (DE)",
-				    t.s.DE - stack_display_size,
-				    stack_display_size * 2 + 1,
-				    t.s.DE, TRUE);
-		break;
-	    case 1:
-		DisplayMemStackBare(trace_mem, 200, 204, "MEM (IX)",
-				    t.s.IX - stack_display_size,
-				    stack_display_size * 2 + 1,
-				    t.s.IX, TRUE);
-		break;
-	    case 2:
-		DisplayMemStackBare(trace_mem, 200, 204, "MEM (IY)",
-				    t.s.IY - stack_display_size,
-				    stack_display_size * 2 + 1,
-				    t.s.IY, TRUE);
-		break;
-	    case 3:
-		DisplayMemStackBare(trace_mem, 200, 204, "MEM (BC)",
-				    t.s.BC - stack_display_size,
-				    stack_display_size * 2 + 1,
-				    t.s.BC, TRUE);
-		break;
+	    DisplayState(&t.s, &t.zx81, 136);
+	}
+	else
+	{
+	    DisplayMemStackBare(trace_mem, 0, 136, "MEM (SP)",
+				t.s.SP - stack_display_size * 2,
+				stack_display_size * 2 + 1,
+				t.s.SP, FALSE);
+
+	    DisplayMemStackBare(trace_mem, 100, 136, "MEM (HL)",
+				t.s.HL - stack_display_size,
+				stack_display_size * 2 + 1,
+				t.s.HL, TRUE);
+
+	    switch(regdisp)
+	    {
+		case 0:
+		    DisplayMemStackBare(trace_mem, 200, 136, "MEM (DE)",
+					t.s.DE - stack_display_size,
+					stack_display_size * 2 + 1,
+					t.s.DE, TRUE);
+		    break;
+		case 1:
+		    DisplayMemStackBare(trace_mem, 200, 136, "MEM (IX)",
+					t.s.IX - stack_display_size,
+					stack_display_size * 2 + 1,
+					t.s.IX, TRUE);
+		    break;
+		case 2:
+		    DisplayMemStackBare(trace_mem, 200, 136, "MEM (IY)",
+					t.s.IY - stack_display_size,
+					stack_display_size * 2 + 1,
+					t.s.IY, TRUE);
+		    break;
+		case 3:
+		    DisplayMemStackBare(trace_mem, 200, 136, "MEM (BC)",
+					t.s.BC - stack_display_size,
+					stack_display_size * 2 + 1,
+					t.s.BC, TRUE);
+		    break;
+	    }
 	}
 
 	GFXPrint(0,112,GREEN,"Current step: %ld",pos+1);
@@ -1469,6 +1475,7 @@ static void PlaybackTrace(Z80 *z80)
 			   "ESC       - Exit                     \n"
 			   "Enter     - Step number              \n"
 			   "E         - Search for expression    \n"
+			   "S         - Display state/memory     \n"
 			   "R         - Change register display  \n"
 			   "M         - Memory viewer            \n"
 			   "Up        - Prev step                \n"
@@ -1528,6 +1535,10 @@ static void PlaybackTrace(Z80 *z80)
 
 		case 'E':
 		    PlaybackSearch(fp, &pos, max_pos);
+		    break;
+
+		case 'S':
+		    state_display = !state_display;
 		    break;
 
 		case 'R':
