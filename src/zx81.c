@@ -52,8 +52,6 @@
 #define MARGIN		16424
 #define CDFLAG		16443
 
-#define YESNO(x)	((x) ? 'Y':'N')
-
 /* The ZX81 screen and emulation
 */
 static int		scr_enable=TRUE;
@@ -896,9 +894,6 @@ void ZX81WritePort(Z80 *z80, Z80Word port, Z80Byte val)
     {
     	VideoEndVsync(z80);
     }
-
-    Debug("NMI generator %c, IN_VSYNC %c\n", YESNO(nmi_generator),
-					     YESNO(video.in_vsync));
 }
 
 
@@ -976,20 +971,25 @@ const Z80Label *ZX81GetLabels(void)
 }
 
 
-const char *ZX81Info(Z80 *z80)
+void ZX81Info(ZX81State *info)
 {
-    static char buff[80];
-
-    snprintf(buff, sizeof buff, "NMI=%c BEAM=%d,%d",
-    			YESNO(nmi_generator), video.x, video.y);
-
-    return buff;
+    info->nmi_generator = nmi_generator;
+    info->fast_mode = fast_mode;
+    info->in_vsync = video.in_vsync;
+    info->beam_x = video.x;
+    info->beam_y = video.y;
 }
 
 
 void ZX81EnableScreen(int enable)
 {
     scr_enable=enable;
+}
+
+
+const Z80Byte *ZX81CurrentRam(void)
+{
+    return mem + RAMBOT;
 }
 
 

@@ -34,6 +34,7 @@
 #include "gui.h"
 #include "expr.h"
 #include "file.h"
+#include "config.h"
 #include "util.h"
 
 #include <SDL.h>
@@ -44,12 +45,14 @@
 #define GREEN		GFXRGB(100,255,100)
 #define BLUE		GFXRGB(100,100,255)
 
-#define TRACE		"trace"
-#define TRACEMEM_WIN	6
-
 #define HI(w)		(((w)&0xff00)>>8)
 #define LO(w)		((w)&0xff)
 
+#define MAX_MEM_CHANGE	1024
+#define RAMSTART	0x4000
+#define RAMSIZE		0x4000
+
+#define YESNO(f)	((f) ? FONT_TICK : FONT_CROSS)
 
 
 /* ---------------------------------------- TYPES
@@ -65,23 +68,39 @@ typedef struct
 typedef struct
 {
     Z80Word	addr;
-    Z80Word	val;
-} MemTrace;
+    Z80Byte	val;
+} MemChange;
+
+
+typedef struct
+{
+    Z80Byte	ram[RAMSIZE];
+} MemImage;
 
 
 typedef struct
 {
     Z80State	s;
-    Z80Val	c;
-    MemTrace	hl[TRACEMEM_WIN];
-    MemTrace	de[TRACEMEM_WIN];
-    MemTrace	sp[TRACEMEM_WIN];
+    ZX81State	zx81;
+    int		raw_mem;
+    int		change_count;
 } Trace;
+
+
+typedef struct
+{
+    Z80		*z80;
+    ZX81State	zx81;
+} ExpandClientData;
 
 
 /* ---------------------------------------- STATIC DATA
 */
 static FILE		*trace=NULL;
+static int		first_trace;
+static Z80Byte		trace_mem[0x10000];
+static MemImage		trace_current_mem;
+
 static Breakpoint	bpoint={0,NULL,NULL};
 static const char	*raised=NULL;
 static int		lodged=FALSE;
@@ -89,6 +108,8 @@ static int		lodged=FALSE;
 static char		bpoint_file[MAX_PATH_BUFF] = ".";
 static const char	*bpoint_ext = "brk";
 static const char	*bpoint_magic = "!BRKPT";
+
+static Z80		*trace_cpu;
 
 
 /* ---------------------------------------- PROTOS
@@ -133,13 +154,13 @@ static int GetLabel(const char *label, Z80Word *result)
 
 static int Expand(void *client, const char *p, long *res)
 {
+    ExpandClientData *data;
     Z80State state;
-    Z80 *cpu;
     int ok=TRUE;
 
-    cpu=client;
+    data = client;
 
-    Z80GetState(cpu, &state);
+    Z80GetState(data->z80, &state);
 
     if (StrEq(p,"AF"))
     	*res=state.AF;
@@ -209,13 +230,23 @@ static int Expand(void *client, const char *p, long *res)
 	*res=state.irq;
     else if (StrEq(p,"NMI"))
 	*res=state.nmi;
+    else if (StrEq(p,"NMI_GENERATOR"))
+	*res=data->zx81.nmi_generator;
+    else if (StrEq(p,"FAST"))
+	*res=data->zx81.fast_mode;
+    else if (StrEq(p,"VSYNC"))
+	*res=data->zx81.in_vsync;
+    else if (StrEq(p,"BEAM_X"))
+	*res=data->zx81.beam_x;
+    else if (StrEq(p,"BEAM_X"))
+	*res=data->zx81.beam_y;
     else if (*p == '#')
     {
 	long n;
 
 	if (ExprEval(p + 1, &n, Expand, client))
 	{
-	    *res = ZX81ReadForDisassem(cpu, n);
+	    *res = Z80ReadMemoryByte(data->z80, n);
 	}
 	else
 	{
@@ -228,8 +259,7 @@ static int Expand(void *client, const char *p, long *res)
 
 	if (ExprEval(p + 1, &n, Expand, client))
 	{
-	    *res = (Z80Word)ZX81ReadForDisassem(cpu, n)|
-		   (Z80Word)ZX81ReadForDisassem(cpu, n+1)<<8;
+	    *res = Z80ReadMemoryWord(data->z80, n);
 	}
 	else
 	{
@@ -354,48 +384,44 @@ static const char *FlagString(Z80Byte flag)
 }
 
 
-int DisplayZ80State(Z80State s, Z80Val cycle, int y, Uint32 col)
+static int DisplayState(Z80State *s, ZX81State *info, int y)
 {
-    GFXPrintPaper(0,y,col,BLACK,
+    GFXPrintPaper(0,y,WHITE,BLACK,
 		  "PC=%4.4x  A=%2.2x     F=%s",
-		  s.PC,s.AF>>8,FlagString(s.AF&0xff));
+		  s->PC,s->AF>>8,FlagString(s->AF&0xff));
     y+=8;
-    GFXPrintPaper(0,y,col,BLACK,
+    GFXPrintPaper(0,y,WHITE,BLACK,
     		  "BC=%4.4x  DE=%4.4x  HL=%4.4x",
-		  s.BC,s.DE,s.HL);
+		  s->BC,s->DE,s->HL);
     y+=8;
-    GFXPrintPaper(0,y,col,BLACK,
+    GFXPrintPaper(0,y,WHITE,BLACK,
     		  "IX=%4.4x  IY=%4.4x  SP=%4.4x",
-		  s.IX,s.IY,s.SP);
+		  s->IX,s->IY,s->SP);
     y+=8;
-    GFXPrintPaper(0,y,col,BLACK,
+    GFXPrintPaper(0,y,WHITE,BLACK,
     		  "AF'=%4.4x BC'=%4.4x DE'=%4.4x HL'=%4.4x",
-		  s.AF_,s.BC_,s.DE_,s.HL_);
+		  s->AF_,s->BC_,s->DE_,s->HL_);
     y+=8;
-    GFXPrintPaper(0,y,col,BLACK,
+    GFXPrintPaper(0,y,WHITE,BLACK,
     		  "I=%2.2x     IM=%2.2x    R=%2.2x",
-		  s.I,s.IM,s.R);
+		  s->I,s->IM,s->R);
     y+=8;
-    GFXPrintPaper(0,y,col,BLACK,
+    GFXPrintPaper(0,y,WHITE,BLACK,
     		  "IFF1=%2.2x  IFF2=%2.2x  CY=%8.8lx",
-		  s.IFF1,s.IFF2,cycle);
+		  s->IFF1,s->IFF2,s->cycle);
     y+=8;
-    GFXPrintPaper(0,y,col,BLACK,
-    		  "IRQ:%c NMI:%c",s.irq ? FONT_TICK : ' ',
-		  		  s.nmi ? FONT_TICK : ' ' );
+    GFXPrintPaper(0,y,WHITE,BLACK,
+		  "IRQ:%c NMI:%c",
+		  YESNO(s->irq), YESNO(s->nmi));
+    y+=8;
+    GFXPrintPaper(0,y,GREEN,BLACK,
+		  "GENERATOR:%c VSYNC:%c FAST:%c BEAM:%d,%d",
+		  YESNO(info->nmi_generator), YESNO(info->in_vsync),
+		  YESNO(info->fast_mode), info->beam_x, info->beam_y);
 
     return y+8;
 }
 
-void DisplayState(Z80 *z80)
-{
-    Z80State state;
-    int y;
-
-    Z80GetState(z80, &state);
-    y = DisplayZ80State(state, Z80Cycles(z80), GFX_HEIGHT/2, RED);
-    GFXPrintPaper(0, y + 8, GREEN, BLACK, "%s", ZX81Info(z80));
-}
 
 static int EnterAddress(const char *prompt, Z80 *z80, Z80Word *w, int seed)
 {
@@ -412,7 +438,12 @@ static int EnterAddress(const char *prompt, Z80 *z80, Z80Word *w, int seed)
 
     if (p && *p)
     {
-	if (ExprEval(p,&l,Expand,z80))
+	ExpandClientData client;
+
+	client.z80 = z80;
+	ZX81Info(&client.zx81);
+
+	if (ExprEval(p,&l,Expand,&client))
 	{
 	    *w=(Z80Word)l;
 	    return TRUE;
@@ -640,9 +671,13 @@ static void DoDisassem(Z80 *z80)
 
 			while(p)
 			{
+			    ExpandClientData client;
 			    long val;
 
-			    if (ExprEval(p, &val, Expand, z80))
+			    client.z80 = z80;
+			    ZX81Info(&client.zx81);
+
+			    if (ExprEval(p, &val, Expand, &client))
 			    {
 			    	ZX81WriteForDisassem(z80, poke, (Z80Byte)val);
 			    }
@@ -766,24 +801,75 @@ static void DoDisassemFile(Z80 *z80)
 }
 
 
-static void GetMemTrace(Z80 *z80, MemTrace *t, Z80Word from, int count)
+static int GetChanges(Z80Byte *to, const Z80Byte *from,
+		      MemChange *changes, int *count)
 {
-    int f;
+    *count = 0;
 
-    f=0;
-
-    while(f<count)
+    for(int f = 0; f < RAMSIZE; f++)
     {
-	Z80Word w;
+    	if (to[f] != from[f])
+	{
+	    to[f] = from[f];
 
-	w=(Z80Word)ZX81ReadForDisassem(z80,from)|
-	  (Z80Word)ZX81ReadForDisassem(z80,from+1)<<8;
+	    if (*count < MAX_MEM_CHANGE)
+	    {
+	    	changes[*count].addr = f;
+		changes[*count].val = from[f];
+		(*count)++;
+	    }
+	}
+    }
 
-	t[f].addr=from;
-	t[f].val=w;
+    return *count < MAX_MEM_CHANGE;
+}
 
-    	from+=2;
-	f++;
+
+static void AddTrace(Z80 *z80)
+{
+    Trace t;
+
+    Z80GetState(z80, &t.s);
+    ZX81Info(&t.zx81);
+
+    if (first_trace)
+    {
+    	first_trace = FALSE;
+	memcpy(trace_current_mem.ram, ZX81CurrentRam(), RAMSIZE);
+	t.raw_mem = TRUE;
+	t.change_count = 0;
+	fwrite(&t, sizeof t, 1, trace);
+	fwrite(&trace_current_mem, sizeof trace_current_mem, 1, trace);
+    }
+    else
+    {
+    	if (memcmp(trace_current_mem.ram, ZX81CurrentRam(), RAMSIZE) == 0)
+	{
+	    t.raw_mem = FALSE;
+	    t.change_count = 0;
+	    fwrite(&t, sizeof t, 1, trace);
+	}
+	else
+	{
+	    MemChange changes[MAX_MEM_CHANGE];
+	    int count;
+
+	    if (GetChanges(trace_current_mem.ram, ZX81CurrentRam(),
+			    changes, &count))
+	    {
+		t.raw_mem = FALSE;
+		t.change_count = count;
+		fwrite(&t, sizeof t, 1, trace);
+		fwrite(changes, sizeof changes[0], count, trace);
+	    }
+	    else
+	    {
+		t.raw_mem = TRUE;
+		t.change_count = 0;
+		fwrite(&t, sizeof t, 1, trace);
+		fwrite(&trace_current_mem, sizeof trace_current_mem, 1, trace);
+	    }
+	}
     }
 }
 
@@ -794,40 +880,41 @@ static int Instruction(Z80 *z80, Z80Val data)
 
     if (trace)
     {
-	Trace t;
-
-	Z80GetState(z80, &t.s);
-	t.c=Z80Cycles(z80);
-
-	GetMemTrace(z80,t.hl,t.s.HL-(TRACEMEM_WIN/2+1),TRACEMEM_WIN);
-	GetMemTrace(z80,t.de,t.s.DE-(TRACEMEM_WIN/2+1),TRACEMEM_WIN);
-	GetMemTrace(z80,t.sp,t.s.SP-(TRACEMEM_WIN/2+1),TRACEMEM_WIN);
-
-	fwrite(&t,sizeof t,1,trace);
+	AddTrace(z80);
     }
 
-    for(f=0;f<bpoint.no;f++)
-	if (bpoint.active[f])
-	{
-	    long l;
+    if (bpoint.no)
+    {
+    	ExpandClientData client;
 
-	    if (strstr(bpoint.expr[f], "=="))
+	client.z80 = z80;
+	ZX81Info(&client.zx81);
+
+	for(f=0;f<bpoint.no;f++)
+	{
+	    if (bpoint.active[f])
 	    {
-		if (ExprEval(bpoint.expr[f],&l,Expand,z80))
+		long l;
+
+		if (strstr(bpoint.expr[f], "=="))
 		{
-		    if (l)
-			raised=bpoint.expr[f];
+		    if (ExprEval(bpoint.expr[f],&l,Expand,&client))
+		    {
+			if (l)
+			    raised=bpoint.expr[f];
+		    }
 		}
-	    }
-	    else
-	    {
-		if (ExprEval(bpoint.expr[f],&l,Expand,z80))
+		else
 		{
-		    if (l == Z80GetPC(z80))
-			raised=bpoint.expr[f];
+		    if (ExprEval(bpoint.expr[f],&l,Expand,&client))
+		    {
+			if (l == Z80GetPC(z80))
+			    raised=bpoint.expr[f];
+		    }
 		}
 	    }
 	}
+    }
 
     return TRUE;
 }
@@ -837,12 +924,14 @@ static void EnableTrace(Z80 *z80)
 {
     if (!trace)
     {
-    	trace=fopen(TRACE,"wb");
+    	trace = fopen(SConfig(CONF_TRACEFILE), "wb");
 
 	if (trace)
 	{
 	    GUIMessage(eMessageBox,"NOTICE","Created trace log");
 	    SetCallback(z80);
+	    first_trace = TRUE;
+	    memset(trace_current_mem.ram, 0, RAMSIZE);
 	}
 	else
 	{
@@ -864,30 +953,398 @@ static void DisableTrace(Z80 *z80)
 }
 
 
-static void DisplayTraceMem(int x, int y, const char *name,
-			    MemTrace *m, Z80Word expect)
+static void DisplayMemStack(Z80 *cpu, int x, int y, const char *name,
+			    Z80Word start, int count, Z80Word expect,
+			    int as_byte)
 {
     int f;
 
     GFXPrint(x,y,GREEN,"%s",name);
 
-    for(f=0;f<TRACEMEM_WIN;f++)
+    for(f = 0; f < count; f++)
     {
 	Uint32 paper;
 
-	if (m[f].addr==expect)
-	    paper=RED;
+	if (start == expect)
+	{
+	    paper = RED;
+	}
 	else
-	    paper=BLACK;
+	{
+	    paper = BLACK;
+	}
 
-    	GFXPrintPaper(x,y+f*8+12,GREEN,paper,"%4.4x",m[f].addr);
-    	GFXPrintPaper(x+32,y+f*8+12,WHITE,paper," %4.4x",m[f].val);
+    	GFXPrintPaper(x, y + f * 8 + 12, GREEN, paper, "%4.4x", start);
+
+	if (as_byte)
+	{
+	    GFXPrintPaper(x + 32, y + f * 8 + 12, WHITE, paper, " %2.2x", 
+				(unsigned)Z80ReadMemoryByte(cpu, start));
+
+	    start++;
+	}
+	else
+	{
+	    GFXPrintPaper(x + 32, y + f * 8 + 12, WHITE, paper, " %4.4x", 
+				(unsigned)Z80ReadMemoryWord(cpu, start));
+
+	    start += 2;
+	}
     }
 }
 
+
+static void DisplayMemStackBare(const Z80Byte *memory, int x, int y,
+				const char *name, Z80Word start, int count,
+				Z80Word expect, int as_byte)
+{
+    int f;
+
+    GFXPrint(x,y,GREEN,"%s",name);
+
+    for(f = 0; f < count; f++)
+    {
+	Uint32 paper;
+
+	if (start == expect)
+	{
+	    paper = RED;
+	}
+	else
+	{
+	    paper = BLACK;
+	}
+
+    	GFXPrintPaper(x, y + f * 8 + 12, GREEN, paper, "%4.4x", start);
+
+	if (as_byte)
+	{
+	    GFXPrintPaper(x + 32, y + f * 8 + 12, WHITE, paper, " %2.2x", 
+				(unsigned)memory[start]);
+
+	    start++;
+	}
+	else
+	{
+	    GFXPrintPaper(x + 32, y + f * 8 + 12, WHITE, paper, " %4.4x", 
+				(unsigned)memory[start] |
+				 (unsigned)memory[start + 1] << 8);
+
+	    start += 2;
+	}
+    }
+}
+
+
+static long TraceStepCount(FILE *fp)
+{
+    Trace t;
+    long steps = 0;
+
+    rewind(fp);
+
+    while(fread(&t, sizeof t, 1, fp) == 1)
+    {
+    	if (t.raw_mem)
+	{
+	    fseek(fp, sizeof(MemImage), SEEK_CUR);
+	}
+	else if (t.change_count)
+	{
+	    fseek(fp, sizeof(MemChange) * t.change_count, SEEK_CUR);
+	}
+
+	steps++;
+    }
+
+    rewind(fp);
+
+    return steps;
+}
+
+
+static int LoadStep(FILE *fp, long step, Trace *t)
+{
+    rewind(fp);
+
+    do
+    {
+	if (fread(t, sizeof *t, 1, fp) != 1)
+	{
+	    return FALSE;
+	}
+
+    	if (t->raw_mem)
+	{
+	    MemImage img;
+
+	    fread(&img, sizeof img, 1, fp);
+	    memcpy(trace_mem + RAMSTART, img.ram, RAMSIZE);
+	}
+	else if (t->change_count)
+	{
+	    MemChange change[MAX_MEM_CHANGE];
+
+	    fread(change, sizeof change[0], t->change_count, fp);
+
+	    for(int f = 0; f < t->change_count; f++)
+	    {
+	    	trace_mem[RAMSTART + change[f].addr] = change[f].val;
+	    }
+	}
+    } while(step--);
+
+    rewind(fp);
+
+    return TRUE;
+}
+
+
+static void PlaybackViewer(const Z80State *s)
+{
+    static int hexmode = FALSE;
+    Z80Word pc = s->PC;
+    int quit = FALSE;
+
+    while(!quit)
+    {
+	SDL_Event *e;
+	int is_text;
+	Z80Word curr=0;
+	Z80Word next=0;
+	int f;
+
+	GFXClear(BLACK);
+
+    	Centre("TRACE MEMORY VIEWER",0,WHITE);
+    	Centre("Press F1 for help",9,RED);
+
+	curr = pc;
+
+	for(f=0;f<GFX_HEIGHT/8-8;f++)
+	{
+	    char s[80];
+	    char *p;
+	    int y;
+
+	    y=24+f*8;
+
+	    GFXPrint(0,y,GREEN,"%4.4x",curr);
+
+	    if (hexmode)
+	    {
+		int n;
+		unsigned char asc[8];
+
+	    	for(n=0;n<8;n++)
+		{
+		    Z80Byte b = trace_mem[curr];
+
+		    GFXPrint(40+n*24,y,WHITE,"%2.2x",(unsigned)b);
+
+		    curr++;
+
+		    asc[n] = b;
+		}
+
+		GFXPrintZX81(40+8*24,y, RED, asc, sizeof asc);
+	    }
+	    else
+	    {
+		strcpy(s, Z80Disassemble(trace_cpu, &curr));
+
+		p=strtok(s, ";");
+		GFXPrint(40, y, WHITE, "%s", p);
+	    }
+
+	    if (f == 0)
+		next=curr;
+	}
+
+	GFXEndFrame(FALSE);
+
+	e = GFXWaitKey(&is_text);
+
+	if (!is_text)
+	{
+	    switch(e->key.keysym.sym)
+	    {
+		case SDLK_F1:
+		    if (hexmode)
+		    {
+			GUIMessage(eMessageBox, "HEX MODE HELP","%s",
+				    "ESC         - Exit              \n"
+				    "H           - Switch disassembly\n"
+				    "Enter       - Enter address     \n"
+				    "Up          - Prev line         \n"
+				    "Down        - Next line         \n"
+				    "Page Up     - Back 1 page       \n"
+				    "Page Down   - Forward 1 page    \n"
+				    "Left        - Back 1 byte       \n"
+				    "Right       - Forward 1 bytes   ");
+		    }
+		    else
+		    {
+			GUIMessage(eMessageBox, "DISASSEMBLY HELP","%s",
+				    "ESC         - Exit              \n"
+				    "H           - Switch hex mode   \n"
+				    "Enter       - Enter address     \n"
+				    "Up          - Prev byte         \n"
+				    "Down        - Next op           \n"
+				    "Page Up     - Back 1 page       \n"
+				    "Page Down   - Forward 1 page    \n"
+				    "Left        - Forward 1024 bytes\n"
+				    "Right       - Back 1024 bytes   ");
+		    }
+		    break;
+
+		case SDLK_ESCAPE:
+		    quit = TRUE;
+		    break;
+
+		case SDLK_RETURN:
+		case SDLK_KP_ENTER:
+		{
+		    const char *p = GUIInputString("Address?", "");
+
+		    if (p && *p)
+		    {
+		    	pc = (Z80Word)strtol(p, NULL, 0);
+		    }
+
+		    break;
+		}
+
+		case SDLK_UP:
+		    if (hexmode)
+			pc-=8;
+		    else
+			pc--;
+		    break;
+
+		case SDLK_DOWN:
+		    pc=next;
+		    break;
+
+		case SDLK_PAGEUP:
+		    if (hexmode)
+			pc-=21*8;
+		    else
+			pc-=21;
+		    break;
+
+		case SDLK_PAGEDOWN:
+		    pc=curr;
+		    break;
+
+		case SDLK_LEFT:
+		    if (hexmode)
+		    {
+		    	pc--;
+		    }
+		    else
+		    {
+			pc -= 1024;
+		    }
+		    break;
+
+		case SDLK_RIGHT:
+		    if (hexmode)
+		    {
+		    	pc++;
+		    }
+		    else
+		    {
+			pc += 1024;
+		    }
+		    break;
+
+		default:
+		    break;
+	    }
+	}
+	else
+	{
+	    switch(toupper(GFX_TEXT_ASCII(e)))
+	    {
+		case 'H':
+		    hexmode=!hexmode;
+		    break;
+
+		default:
+		    break;
+	    }
+	}
+    }
+}
+
+
+static void PlaybackSearch(FILE *fp, long *pos, long max)
+{
+    Trace t;
+    const char *expr;
+    long l;
+    long current = *pos;
+    int scale = max / GFX_WIDTH;
+
+    if (scale < 1)
+    {
+    	scale = 1;
+    }
+
+    expr = GUIInputString("Expression?","");
+
+    if (!expr || !*expr)
+    {
+    	return;
+    }
+
+    GFXRect(0, GFX_HEIGHT - 10, GFX_WIDTH, 10, BLACK, TRUE);
+
+    while(LoadStep(fp, current, &t))
+    {
+	ExpandClientData client;
+	SDL_Event *key;
+
+	key = GFXGetKey();
+
+	if (key && key->key.state != SDL_PRESSED &&
+		key->key.keysym.sym == SDLK_ESCAPE)
+	{
+	    return;
+	}
+
+	GFXRect(0, GFX_HEIGHT - 10, current / scale, 10, GREEN, TRUE);
+	GFXEndFrame(FALSE);
+
+    	Z80SetState(trace_cpu, &t.s);
+	client.z80 = trace_cpu;
+	client.zx81 = t.zx81;
+
+	if (ExprEval(expr, &l, Expand, &client))
+	{
+	    if (l == 1)
+	    {
+	    	*pos = current;
+		return;
+	    }
+	}
+	else
+	{
+	    GUIMessage(eMessageBox,"INVALID EXPRESSION","%s",ExprError());
+	    return;
+	}
+
+	current++;
+    }
+
+    GUIMessage(eMessageBox, "NOTICE","Expression not found");
+}
+
+
 static void PlaybackTrace(Z80 *z80)
 {
-    static int showmem=FALSE;
+    const int stack_display_size = 4;
     FILE *fp;
     int quit;
     long prev_pos;
@@ -895,8 +1352,9 @@ static void PlaybackTrace(Z80 *z80)
     long max_pos;
     Z80Word pc;
     Trace t;
+    int regdisp = 0;
 
-    fp=fopen(TRACE,"rb");
+    fp = fopen(SConfig(CONF_TRACEFILE), "rb");
 
     if (!fp)
     {
@@ -904,27 +1362,24 @@ static void PlaybackTrace(Z80 *z80)
 	return;
     }
 
-    fseek(fp,0,SEEK_END);
+    max_pos = TraceStepCount(fp);
 
-    max_pos=ftell(fp)/sizeof t;
-
-    if (max_pos==0)
+    if (max_pos == 0)
     {
 	GUIMessage(eMessageBox,"ERROR","Empty trace file");
 	fclose(fp);
 	return;
     }
 
-    pos=0;
-    prev_pos=pos;
-    pc=0;
-    quit=FALSE;
+    pos = 0;
+    prev_pos = pos;
+    pc = 0;
+    quit = FALSE;
 
     while(!quit)
     {
 	SDL_Event *e;
 	int is_text;
-	size_t rd;
 	int f;
 
 	GFXClear(BLACK);
@@ -932,17 +1387,9 @@ static void PlaybackTrace(Z80 *z80)
     	Centre("TRACE PLAYBACK",0,WHITE);
     	Centre("Press F1 for help",9,RED);
 
-	fseek(fp,pos*sizeof t,SEEK_SET);
-	fread(&t,sizeof t,1,fp);
+	LoadStep(fp, pos, &t);
 
-	if (showmem)
-	{
-	    DisplayTraceMem(0,136,"MEM (SP)",t.sp,t.s.SP);
-	    DisplayTraceMem(100,136,"MEM (HL)",t.hl,t.s.HL);
-	    DisplayTraceMem(200,136,"MEM (DE)",t.de,t.s.DE);
-	}
-	else
-	    DisplayZ80State(t.s,t.c,136,WHITE);
+	DisplayState(&t.s, &t.zx81, 136);
 
 	for(f=0;f<10;f++)
 	{
@@ -960,9 +1407,47 @@ static void PlaybackTrace(Z80 *z80)
 
 	    GFXPrintPaper(0,y,GREEN,paper,"%4.4x ",t.s.PC);
 
-	    strcpy(str,Z80Disassemble(z80,&t.s.PC));
+	    strcpy(str,Z80Disassemble(trace_cpu,&t.s.PC));
 	    p=strtok(str,";");
 	    GFXPrintPaper(40,y,WHITE,paper,"%s",str);
+	}
+
+	DisplayMemStackBare(trace_mem, 0, 204, "MEM (SP)",
+			    t.s.SP - stack_display_size * 2,
+			    stack_display_size * 2 + 1,
+			    t.s.SP, FALSE);
+
+	DisplayMemStackBare(trace_mem, 100, 204, "MEM (HL)",
+			    t.s.HL - stack_display_size,
+			    stack_display_size * 2 + 1,
+			    t.s.HL, TRUE);
+
+	switch(regdisp)
+	{
+	    case 0:
+		DisplayMemStackBare(trace_mem, 200, 204, "MEM (DE)",
+				    t.s.DE - stack_display_size,
+				    stack_display_size * 2 + 1,
+				    t.s.DE, TRUE);
+		break;
+	    case 1:
+		DisplayMemStackBare(trace_mem, 200, 204, "MEM (IX)",
+				    t.s.IX - stack_display_size,
+				    stack_display_size * 2 + 1,
+				    t.s.IX, TRUE);
+		break;
+	    case 2:
+		DisplayMemStackBare(trace_mem, 200, 204, "MEM (IY)",
+				    t.s.IY - stack_display_size,
+				    stack_display_size * 2 + 1,
+				    t.s.IY, TRUE);
+		break;
+	    case 3:
+		DisplayMemStackBare(trace_mem, 200, 204, "MEM (BC)",
+				    t.s.BC - stack_display_size,
+				    stack_display_size * 2 + 1,
+				    t.s.BC, TRUE);
+		break;
 	}
 
 	GFXPrint(0,112,GREEN,"Current step: %ld",pos+1);
@@ -983,15 +1468,15 @@ static void PlaybackTrace(Z80 *z80)
 			(eMessageBox,"PLAYBACK HELP","%s",
 			   "ESC       - Exit                     \n"
 			   "Enter     - Step number              \n"
-			   "P         - Search for PC            \n"
-			   "M         - Toggle CPU state/memory  \n"
+			   "E         - Search for expression    \n"
+			   "R         - Change register display  \n"
+			   "M         - Memory viewer            \n"
 			   "Up        - Prev step                \n"
 			   "Down      - Next step                \n"
 			   "Page Up   - Back 50 steps            \n"
 			   "Page Down - Forward 50 steps         \n"
 			   "Left      - Back 1000 steps          \n"
-			   "Right     - Forward 1000 steps       \n \n"
-			   "NOTE: Disassembly is as memory is NOW");
+			   "Right     - Forward 1000 steps       ");
 		    break;
 
 		case SDLK_ESCAPE:
@@ -1041,27 +1526,16 @@ static void PlaybackTrace(Z80 *z80)
 		case '\n':
 		    break;
 
-		case 'P':
-		    if (EnterAddress("PC to search for?",z80,&pc,FALSE))
-		    {
-			while((rd=fread(&t,sizeof t,1,fp))==1)
-			{
-			    pos++;
-			    if (t.s.PC==pc)
-				break;
-			}
+		case 'E':
+		    PlaybackSearch(fp, &pos, max_pos);
+		    break;
 
-			if (rd!=1)
-			{
-			    GUIMessage(eMessageBox,
-			    		"NOTICE","Address not found");
-			    pos=prev_pos;
-			}
-		    }
+		case 'R':
+		    regdisp = (regdisp + 1) % 4;
 		    break;
 
 		case 'M':
-		    showmem=!showmem;
+		    PlaybackViewer(&t.s);
 		    break;
 
 		default:
@@ -1084,6 +1558,7 @@ static void PlaybackTrace(Z80 *z80)
 
 static void DoAddBreakpoint(Z80 *z80)
 {
+    ExpandClientData client;
     const char *expr;
     long l;
 
@@ -1092,7 +1567,10 @@ static void DoAddBreakpoint(Z80 *z80)
     if (expr && !*expr)
     	return;
 
-    if (ExprEval(expr,&l,Expand,z80))
+    client.z80 = z80;
+    ZX81Info(&client.zx81);
+
+    if (ExprEval(expr,&l,Expand,&client))
     {
 	bpoint.no++;
 	bpoint.expr=Realloc(bpoint.expr,bpoint.no * sizeof(*bpoint.expr));
@@ -1198,7 +1676,9 @@ static void DoClearBreakpoints(Z80 *z80)
 
 static void DoMonitor(Z80 *z80)
 {
+    const int stack_display_size = 4;
     static int showmem=FALSE;
+    static int regdisp = 0;
     int quit=FALSE;
     int running=FALSE;
     int step=FALSE;
@@ -1209,7 +1689,6 @@ static void DoMonitor(Z80 *z80)
     {
 	Z80State state;
 	Z80Word pc;
-	MemTrace mt[TRACEMEM_WIN];
 	const char *brkpoint;
 	SDL_Event *keyevent;
 	SDL_Event *textevent;
@@ -1226,22 +1705,54 @@ static void DoMonitor(Z80 *z80)
 
 	if (showmem)
 	{
-	    GetMemTrace(z80,mt,state.SP-(TRACEMEM_WIN/2+1),TRACEMEM_WIN);
-	    DisplayTraceMem(0,136,"MEM (SP)",mt,state.SP);
-	    GetMemTrace(z80,mt,state.HL-(TRACEMEM_WIN/2+1),TRACEMEM_WIN);
-	    DisplayTraceMem(100,136,"MEM (HL)",mt,state.HL);
-	    GetMemTrace(z80,mt,state.DE-(TRACEMEM_WIN/2+1),TRACEMEM_WIN);
-	    DisplayTraceMem(200,136,"MEM (DE)",mt,state.DE);
+	    DisplayMemStack(z80, 0, 136, "MEM (SP)",
+	    			state.SP - stack_display_size * 2,
+				stack_display_size * 2 + 1,
+				state.SP, FALSE);
+
+	    DisplayMemStack(z80, 100, 136, "MEM (HL)",
+			    state.HL - stack_display_size,
+			    stack_display_size * 2 + 1,
+			    state.HL, TRUE);
+
+	    switch(regdisp)
+	    {
+	    	case 0:
+		    DisplayMemStack(z80, 200, 136, "MEM (DE)",
+				    state.DE - stack_display_size,
+				    stack_display_size * 2 + 1,
+				    state.DE, TRUE);
+		    break;
+	    	case 1:
+		    DisplayMemStack(z80, 200, 136, "MEM (IX)",
+				    state.IX - stack_display_size,
+				    stack_display_size * 2 + 1,
+				    state.IX, TRUE);
+		    break;
+	    	case 2:
+		    DisplayMemStack(z80, 200, 136, "MEM (IY)",
+				    state.IY - stack_display_size,
+				    stack_display_size * 2 + 1,
+				    state.IY, TRUE);
+		    break;
+	    	case 3:
+		    DisplayMemStack(z80, 200, 136, "MEM (BC)",
+				    state.BC - stack_display_size,
+				    stack_display_size * 2 + 1,
+				    state.BC, TRUE);
+		    break;
+	    }
 	}
 	else
 	{
 	    Z80State state;
+	    ZX81State info;
 	    int y;
 
 	    Z80GetState(z80, &state);
+	    ZX81Info(&info);
 
-	    y=DisplayZ80State(state,Z80Cycles(z80),136,WHITE);
-	    GFXPrint(0,y,GREEN,"%s",ZX81Info(z80));
+	    y=DisplayState(&state, &info, 136);
 	}
 
 	pc=Z80GetPC(z80);
@@ -1308,6 +1819,7 @@ static void DoMonitor(Z80 *z80)
 			   "R     - Run till break or stop   \n"
 			   "SPACE - Stop running             \n"
 			   "M     - Toggle CPU state/memory  \n"
+			   "S     - Switch registers to show \n"
 			   "5     - Add a new breakpoint     \n"
 			   "6     - Set active breakpoints   \n"
 			   "7     - Remove a breakpoint      \n"
@@ -1345,6 +1857,10 @@ static void DoMonitor(Z80 *z80)
 
 		case 'M':
 		    showmem=!showmem;
+		    break;
+
+		case 'S':
+		    regdisp=(regdisp+1)%4;
 		    break;
 
 		case '5':
@@ -1518,18 +2034,49 @@ static void DoLoadBreakpoints(Z80 *z80)
 }
 
 
+static Z80Byte TraceReadMemory(Z80 *cpu, Z80Word address)
+{
+    return trace_mem[address];
+}
+
+static Z80Byte TraceDummyRead(Z80 *cpu, Z80Word address)
+{
+    return 0;
+}
+
+static void TraceDummyWrite(Z80 *cpu, Z80Word address, Z80Byte value)
+{
+}
+
+
 /* ---------------------------------------- EXPORTED INTERFACES
 */
 int MemoryMenu(Z80 *z80)
 {
     Z80State state;
+    ZX81State info;
     SDL_Event *e;
     int is_text;
     int done=FALSE;
     int quit=FALSE;
+    int text_mode;
     int y;
 
-    GFXSetTextInput(TRUE);
+    if (!trace_cpu)
+    {
+    	trace_cpu = Z80Init(TraceReadMemory,
+			    TraceDummyWrite,
+			    TraceDummyRead,
+			    TraceDummyWrite,
+			    TraceReadMemory);
+
+	for(int f = 0; f < RAMSTART; f++)
+	{
+	    trace_mem[f] = Z80ReadMemoryByte(z80, f);
+	}
+    }
+
+    text_mode = GFXSetTextInput(TRUE);
 
     while(!done)
     {
@@ -1609,11 +2156,11 @@ int MemoryMenu(Z80 *z80)
 
 		case 'S':
 		    Z80GetState(z80, &state);
+		    ZX81Info(&info);
 		    GFXClear(BLACK);
 		    Centre("CURRENT STATE",0,WHITE);
 		    Centre("Press a key",9,RED);
-		    y=DisplayZ80State(state,Z80Cycles(z80),20,WHITE);
-		    GFXPrint(0,y+8,GREEN,"%s",ZX81Info(z80));
+		    y = DisplayState(&state, &info, 20);
 		    GFXEndFrame(FALSE);
 		    GFXWaitKey(NULL);
 		    break;
@@ -1637,7 +2184,7 @@ int MemoryMenu(Z80 *z80)
     }
 
     GFXClear(BLACK);
-    GFXSetTextInput(FALSE);
+    GFXSetTextInput(text_mode);
     return quit;
 }
 

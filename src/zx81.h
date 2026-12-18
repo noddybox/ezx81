@@ -31,6 +31,17 @@
 
 #include "z80.h"
 
+/* Type used to return info on the ZX81 for the memory menu
+*/
+typedef struct
+{
+    int	nmi_generator;
+    int fast_mode;
+    int in_vsync;
+    int beam_x;
+    int beam_y;
+} ZX81State;
+
 /* Initialise the ZX81
 */
 void	ZX81Init(Z80 *z80);
@@ -52,9 +63,10 @@ const Z80Label	*ZX81GetLabels(void);
 
 /* Interfaces for memory menu
 */
-const char	*ZX81Info(Z80 *z80);
+void		ZX81Info(ZX81State *info);
 void		ZX81EnableScreen(int enable);
 void		ZX81Reset(Z80 *z80);
+const Z80Byte	*ZX81CurrentRam(void);
 
 /* Interfaces for joystick setup
 */
