@@ -838,7 +838,7 @@ Z80Byte ZX81ReadPort(Z80 *z80, Z80Word port)
     {
 	/* Start vsync
 	*/
-	if (!video.in_vsync)
+	if (!video.in_vsync && !nmi_generator)
 	{
 	    VideoStartVsync(z80);
 	}
